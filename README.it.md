@@ -227,7 +227,7 @@ Errori (non 2xx o tempo scaduto), tutti i giri: Spring Boot 4.1 · Java 21 26
 - **Il Ping** manda 50 o 200 connessioni contro una risposta di pochi byte: a 100.000 richieste al secondo
   ogni andata e ritorno dura mezzo millisecondo, e nessun server usa tutta la sua CPU. La prova misura la
   latenza, ed è per questo la più sensibile al momento. Il generatore di carico ha due vCPU e probabilmente
-  non va molto oltre le 130.000 richieste al secondo. Rust a 200 connessioni resta a 38.000-46.000 in tutti i
+  non va molto oltre le 130.000 richieste al secondo. Rust a 200 connessioni resta a 41.300-49.300 in tutti i
   giri; non l'abbiamo indagato e lo riportiamo come misurato.
 - **Insert 100 record** è limitato da PostgreSQL (una conferma sincrona per lotto, circa 1,5 ms su questo
   disco). Risparmiare CPU nel server non alza questo numero.

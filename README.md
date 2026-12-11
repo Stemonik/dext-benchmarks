@@ -225,7 +225,7 @@ Errors (non-2xx or timeouts), all rounds: Spring Boot 4.1 · Java 21 26
 - **Ping** sends 50 or 200 connections against a reply of a few bytes: at 100,000 requests per second each
   round trip lasts half a millisecond, and no server uses all its CPU. The test measures latency, which is
   why it is the most sensitive to the moment. The load generator has two vCPUs and probably does not go much
-  beyond 130,000 requests per second. Rust at 200 connections stays at 38,000-46,000 in every round; we did
+  beyond 130,000 requests per second. Rust at 200 connections stays at 41,300-49,300 in every round; we did
   not investigate and report it as measured.
 - **Insert 100 records** is limited by PostgreSQL (one synchronous commit per batch, about 1.5 ms on this
   disk). Saving CPU in the server does not raise this number.
