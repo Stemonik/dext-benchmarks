@@ -4,17 +4,274 @@
 
 Come si confronta un server REST costruito su [Dext](https://github.com/dotpas/dext) (Delphi, di Cesar
 Romero) con Rust, Go, .NET, Node e Spring Boot: la stessa macchina, lo stesso database, le stesse quattro
-prove, eseguite il 5 novembre 2026 (senza sicurezza) e il 6 novembre 2026 (con la verifica di un JWT a ogni
-richiesta). Abbiamo misurato Dext 1.0.1 com'è stato pubblicato, Dext con le modifiche
-che proponiamo per il suo motore HTTP.sys, e Dext col suo motore a socket IOCP e le modifiche che proponiamo
-per quello.
+prove. Prima tornata il 5-6 novembre 2026, con Dext 1.0.1 e le modifiche che proponevamo per i suoi motori
+HTTP.sys e a socket IOCP; seconda tornata l'11 dicembre 2026, dopo che quelle modifiche sono entrate in Dext main.
+Ogni tornata è stata misurata senza sicurezza e con la verifica di un JWT a ogni richiesta.
 
 > **Cosa misurano le righe "Dext".** Il nostro server di prova è **DextBridge** (la nostra libreria di accesso
 > ai dati su ZeosLib) che gira su Dext. I numeri sono Dext + DextBridge + ZeosLib, non Dext da solo. Gli altri
 > server sono scritti con le librerie consuete della loro piattaforma, senza ORM. I sorgenti dei server di
 > prova non sono in questo repository; sono disponibili su richiesta.
 
-## In breve
+## 11 dicembre 2026: le correzioni sono in Dext main
+
+Fra l'8 e l'11 novembre le modifiche che avevamo proposto sono entrate in Dext main
+([#279](https://github.com/dotpas/dext/pull/279), [#280](https://github.com/dotpas/dext/pull/280),
+[#281](https://github.com/dotpas/dext/pull/281), [#282](https://github.com/dotpas/dext/pull/282), e con loro
+[#284](https://github.com/dotpas/dext/pull/284), [#285](https://github.com/dotpas/dext/pull/285),
+[#289](https://github.com/dotpas/dext/pull/289)). L'11 dicembre 2026 abbiamo rifatto tutta la prova, con le
+stesse regole, su Dext main (commit `c87ff1c6` del 18 novembre 2026) con DextBridge di quel giorno. Lo stesso
+binario ha girato due volte: col motore HTTP.sys (con l'opzione della #281, `WithSkipIocpOnSuccess`, accesa) e col
+motore a socket IOCP. Dext 1.0.1, le due build di novembre con le correzioni e tutti gli altri server sono stati
+rimisurati nella stessa tornata: i numeri di questa sezione si confrontano fra loro, non con le tabelle di
+novembre.
+
+### In breve
+
+- **Select 1 record e Select 50 record**: Dext col motore a socket IOCP fa più richieste al secondo di tutti in
+  ogni caso, senza e con la sicurezza, a 50 e a 200 connessioni (Dext main, oppure la build di novembre coi
+  socket, che gli sta entro il 2%). A 50 connessioni Dext main coi socket è avanti a Rust del 6% e del 5% senza
+  sicurezza, dell'11% con la verifica del JWT. Con HTTP.sys Dext main è dietro a Rust del 7% e del 2% senza
+  sicurezza; con la verifica del JWT è dietro del 3% su Select 1 e avanti del 2% su Select 50.
+- **Il codice entrato va come le build di novembre**: su Select 1 senza sicurezza Dext main fa 33.507 richieste
+  al secondo coi socket e 29.373 con HTTP.sys, le build di novembre 33.460 e 30.685. Differenze di pochi punti
+  percentuali stanno nel rumore di questa macchina.
+- **Insert 100 record**: fra 1.974 e 2.336 lotti al secondo per tutti tranne Node e Spring Boot; il limite è
+  PostgreSQL, le differenze stanno nel rumore.
+- **Ping (senza database)**: senza sicurezza davanti Node con 6 processi, Rust, Go e .NET, e Dext fa
+  92.000-96.000 richieste al secondo; con la verifica del JWT .NET e Rust (circa 100.000) sono davanti a Dext main
+  coi socket (96.456) e a Go (96.177).
+- **CPU per richiesta** (Select 1 record, senza sicurezza): Rust 88 µs, Dext main coi socket 101, Go 110,
+  .NET 111, Dext main con HTTP.sys 117 (per HTTP.sys una parte del lavoro gira nel kernel di Windows e non è
+  contata, vedi [Come leggere i numeri](#come-leggere-i-numeri)).
+- **Memoria** (working set): Dext main 71-72 MB coi socket e 83-93 MB con HTTP.sys, Dext 1.0.1 fino a 226 MB;
+  Rust 15, Go 45-46, .NET 119-122.
+- **La macchina** era circa il 5% più lenta che a novembre, e la sua velocità si è spostata di circa il 7%
+  durante la tornata (calibrazione della CPU prima, in mezzo e dopo: in [`data/`](data/)). L'ordine alternato dei
+  giri distribuisce la variazione su tutti i server.
+- **Come è stato fatto girare il motore a socket**: Dext main non offre ancora un'opzione pubblica per scegliere
+  il motore a socket su Windows (è prevista una factory per `UseServerFactory`, vedi la
+  [Discussion #283](https://github.com/dotpas/dext/discussions/283)), quindi il nostro server di prova sostituisce
+  da sé il motore del server nativo. Dext chiama il motore a socket sperimentale finché non ha i timeout delle
+  connessioni e il TLS: oggi un server esposto in Internet ha bisogno di HTTP.sys o di un proxy che faccia il TLS
+  davanti.
+- **Errori**: solo Spring Boot, 141 senza sicurezza e 43 con la verifica del JWT, tutti su Insert 100 a 200
+  connessioni.
+
+### Risultati
+
+Tutti i numeri: mediana dei tre giri, il valore migliore di ogni colonna in **grassetto**. CPU e memoria sono
+misurate sul processo del server (tutti i processi per Node a 6). I dati grezzi sono in [`data/`](data/).
+
+#### 11 dicembre, senza sicurezza
+
+
+**Ping (senza database)** — richieste/s, mediana dei 3 giri (latenza p99 in ms)
+
+| server | 50 connessioni | 200 connessioni |
+|---|---:|---:|
+| Dext main (socket IOCP) | 94.814 (2,0) | 96.632 (4,0) |
+| Dext main (HTTP.sys) | 92.482 (2,0) | 87.949 (4,1) |
+| Dext 1.0.1 (HTTP.sys) | 93.655 (2,0) | 88.881 (4,0) |
+| build di novembre con le correzioni (socket IOCP) | 96.268 (2,0) | 94.695 (4,0) |
+| build di novembre con le correzioni (HTTP.sys) | 92.827 (2,0) | 89.121 (4,0) |
+| Rust 1.99 · axum | 112.020 (1,4) | 83.968 (5,2) |
+| Go 1.27 · net/http | 106.640 (2,2) | 116.267 (3,7) |
+| .NET 10 · Kestrel | 100.812 (2,0) | 98.562 (4,0) |
+| Node 24 · Fastify, 6 processi | **121.232 (2,0)** | **121.036 (5,4)** |
+| Node 24 · Fastify, 1 processo | 21.070 (5,8) | 18.452 (32,3) |
+| Spring Boot 4.1 · Java 21 | 86.070 (1,9) | 81.434 (6,0) |
+
+**Select 1 record** — richieste/s, mediana dei 3 giri (latenza p99 in ms)
+
+| server | 50 connessioni | 200 connessioni |
+|---|---:|---:|
+| Dext main (socket IOCP) | **33.507 (2,4)** | 32.631 (7,6) |
+| Dext main (HTTP.sys) | 29.373 (2,8) | 29.883 (8,2) |
+| Dext 1.0.1 (HTTP.sys) | 30.119 (2,9) | 30.004 (8,5) |
+| build di novembre con le correzioni (socket IOCP) | 33.460 (2,3) | **33.321 (7,7)** |
+| build di novembre con le correzioni (HTTP.sys) | 30.685 (2,6) | 29.080 (8,6) |
+| Rust 1.99 · axum | 31.489 (2,5) | 30.686 (7,8) |
+| Go 1.27 · net/http | 30.620 (4,0) | 29.877 (10,0) |
+| .NET 10 · Kestrel | 21.132 (7,4) | 20.988 (17,9) |
+| Node 24 · Fastify, 6 processi | 14.523 (10,7) | 14.371 (39,8) |
+| Node 24 · Fastify, 1 processo | 6.281 (16,6) | 5.886 (59,2) |
+| Spring Boot 4.1 · Java 21 | 22.083 (5,9) | 23.162 (15,3) |
+
+**Select 50 record** — richieste/s, mediana dei 3 giri (latenza p99 in ms)
+
+| server | 50 connessioni | 200 connessioni |
+|---|---:|---:|
+| Dext main (socket IOCP) | **16.358 (4,4)** | **16.452 (15,9)** |
+| Dext main (HTTP.sys) | 15.271 (4,8) | 15.410 (16,1) |
+| Dext 1.0.1 (HTTP.sys) | 15.626 (4,9) | 15.518 (15,7) |
+| build di novembre con le correzioni (socket IOCP) | 16.212 (5,2) | 16.135 (16,5) |
+| build di novembre con le correzioni (HTTP.sys) | 15.347 (5,6) | 15.214 (16,6) |
+| Rust 1.99 · axum | 15.523 (5,0) | 15.417 (16,1) |
+| Go 1.27 · net/http | 11.956 (8,2) | 12.199 (21,1) |
+| .NET 10 · Kestrel | 14.553 (9,8) | 14.246 (27,4) |
+| Node 24 · Fastify, 6 processi | 7.637 (19,1) | 7.608 (56,9) |
+| Node 24 · Fastify, 1 processo | 2.075 (52,0) | 2.027 (153,9) |
+| Spring Boot 4.1 · Java 21 | 12.176 (10,2) | 11.951 (30,6) |
+
+**Insert 100 record** — richieste/s, mediana dei 3 giri (latenza p99 in ms)
+
+| server | 50 connessioni | 200 connessioni |
+|---|---:|---:|
+| Dext main (socket IOCP) | 2.232 (66,3) | 2.262 (184,4) |
+| Dext main (HTTP.sys) | 2.257 (69,4) | 2.297 (171,7) |
+| Dext 1.0.1 (HTTP.sys) | 2.257 (74,2) | 2.278 (192,2) |
+| build di novembre con le correzioni (socket IOCP) | 2.265 (62,9) | 2.310 (179,8) |
+| build di novembre con le correzioni (HTTP.sys) | **2.316 (56,3)** | **2.328 (183,8)** |
+| Rust 1.99 · axum | 2.176 (72,6) | 2.243 (200,3) |
+| Go 1.27 · net/http | 2.242 (62,1) | 2.280 (206,3) |
+| .NET 10 · Kestrel | 2.082 (72,1) | 2.079 (285,2) |
+| Node 24 · Fastify, 6 processi | 1.885 (77,2) | 2.004 (273,1) |
+| Node 24 · Fastify, 1 processo | 1.176 (66,7) | 1.200 (234,5) |
+| Spring Boot 4.1 · Java 21 | 1.856 (170,2) | 1.936 (1105,6) |
+
+**CPU per richiesta, µs, 50 connessioni (server utente + kernel; PostgreSQL)**
+
+| server | Ping (senza database) | Select 1 record | Select 50 record | Insert 100 record |
+|---|---:|---:|---:|---:|
+| Dext main (socket IOCP) | 17 + 17 | 55 + 46; 78 | 115 + 53; 187 | 379 + 151; 1.089 |
+| Dext main (HTTP.sys) | 16 + 34 | 57 + 60; 79 | 117 + 72; 194 | 389 + 171; 1.091 |
+| Dext 1.0.1 (HTTP.sys) | 17 + 34 | 54 + 59; 79 | 113 + 69; 191 | 370 + 156; 1.059 |
+| build di novembre con le correzioni (socket IOCP) | 18 + 18 | 53 + 43; 78 | 115 + 52; 189 | 379 + 137; 1.086 |
+| build di novembre con le correzioni (HTTP.sys) | 17 + 34 | 53 + 58; 79 | 115 + 73; 191 | 371 + 162; 1.114 |
+| Rust 1.99 · axum | 11 + 17 | 41 + 47; 74 | 140 + 57; 178 | 364 + 133; 1.191 |
+| Go 1.27 · net/http | 27 + 21 | 56 + 54; 78 | 200 + 75; 192 | 625 + 277; 985 |
+| .NET 10 · Kestrel | 29 + 25 | 67 + 44; 164 | 121 + 46; 229 | 375 + 150; 1.302 |
+| Node 24 · Fastify, 6 processi | 30 + 15 | 176 + 55; 157 | 472 + 63; 220 | 795 + 150; 1.261 |
+| Node 24 · Fastify, 1 processo | 29 + 18 | 114 + 42; 277 | 418 + 53; 564 | 737 + 118; 1.713 |
+| Spring Boot 4.1 · Java 21 | 23 + 37 | 103 + 69; 87 | 198 + 75; 216 | 881 + 252; 1.505 |
+
+**Memoria, MB, il valore piu' alto fra tutte le prove (working set / memoria privata)**
+
+| server | working set | privata |
+|---|---:|---:|
+| Dext main (socket IOCP) | 71 | 166 |
+| Dext main (HTTP.sys) | 93 | 200 |
+| Dext 1.0.1 (HTTP.sys) | 226 | 365 |
+| build di novembre con le correzioni (socket IOCP) | 105 | 172 |
+| build di novembre con le correzioni (HTTP.sys) | 89 | 177 |
+| Rust 1.99 · axum | 15 | 10 |
+| Go 1.27 · net/http | 45 | 78 |
+| .NET 10 · Kestrel | 119 | 76 |
+| Node 24 · Fastify, 6 processi | 1.000 | 1.218 |
+| Node 24 · Fastify, 1 processo | 226 | 250 |
+| Spring Boot 4.1 · Java 21 | 727 | 783 |
+
+Errori (non 2xx o tempo scaduto), tutti i giri: Spring Boot 4.1 · Java 21 141
+
+
+#### 11 dicembre, con la verifica di un JWT a ogni richiesta
+
+
+**Ping (senza database)** — richieste/s, mediana dei 3 giri (latenza p99 in ms)
+
+| server | 50 connessioni | 200 connessioni |
+|---|---:|---:|
+| Dext main (socket IOCP) | 96.456 (2,0) | 95.329 (4,0) |
+| Dext main (HTTP.sys) | 92.660 (2,0) | 91.759 (4,0) |
+| Dext 1.0.1 (HTTP.sys) | 87.080 (2,0) | 85.765 (4,0) |
+| build di novembre con le correzioni (socket IOCP) | 95.409 (2,0) | 93.531 (4,0) |
+| build di novembre con le correzioni (HTTP.sys) | 90.369 (2,0) | 89.036 (4,0) |
+| Rust 1.99 · axum | 100.333 (1,4) | 80.019 (5,5) |
+| Go 1.27 · net/http | 96.177 (2,3) | **107.555 (4,0)** |
+| .NET 10 · Kestrel | **100.572 (2,0)** | 100.933 (4,0) |
+| Node 24 · Fastify, 6 processi | 33.881 (3,9) | 33.722 (19,8) |
+| Node 24 · Fastify, 1 processo | 5.547 (18,8) | 5.614 (68,3) |
+| Spring Boot 4.1 · Java 21 | 78.814 (2,0) | 70.934 (6,5) |
+
+**Select 1 record** — richieste/s, mediana dei 3 giri (latenza p99 in ms)
+
+| server | 50 connessioni | 200 connessioni |
+|---|---:|---:|
+| Dext main (socket IOCP) | **32.741 (2,4)** | **32.753 (7,9)** |
+| Dext main (HTTP.sys) | 28.584 (2,9) | 28.898 (9,2) |
+| Dext 1.0.1 (HTTP.sys) | 28.776 (2,7) | 28.278 (8,7) |
+| build di novembre con le correzioni (socket IOCP) | 31.915 (2,4) | 30.966 (8,3) |
+| build di novembre con le correzioni (HTTP.sys) | 29.308 (2,7) | 28.218 (9,0) |
+| Rust 1.99 · axum | 29.563 (2,6) | 28.839 (8,4) |
+| Go 1.27 · net/http | 27.644 (4,3) | 27.303 (10,8) |
+| .NET 10 · Kestrel | 19.661 (6,6) | 20.491 (20,2) |
+| Node 24 · Fastify, 6 processi | 10.125 (15,6) | 10.416 (54,0) |
+| Node 24 · Fastify, 1 processo | 3.002 (37,8) | 2.928 (110,1) |
+| Spring Boot 4.1 · Java 21 | 21.199 (5,8) | 21.008 (16,7) |
+
+**Select 50 record** — richieste/s, mediana dei 3 giri (latenza p99 in ms)
+
+| server | 50 connessioni | 200 connessioni |
+|---|---:|---:|
+| Dext main (socket IOCP) | 16.368 (4,8) | **16.361 (15,0)** |
+| Dext main (HTTP.sys) | 15.076 (5,2) | 15.448 (16,8) |
+| Dext 1.0.1 (HTTP.sys) | 15.375 (4,8) | 15.489 (16,1) |
+| build di novembre con le correzioni (socket IOCP) | **16.504 (4,9)** | 15.947 (16,4) |
+| build di novembre con le correzioni (HTTP.sys) | 15.372 (4,9) | 15.394 (16,3) |
+| Rust 1.99 · axum | 14.763 (5,2) | 15.078 (16,4) |
+| Go 1.27 · net/http | 11.654 (8,4) | 11.689 (21,4) |
+| .NET 10 · Kestrel | 14.024 (11,8) | 13.880 (29,0) |
+| Node 24 · Fastify, 6 processi | 6.017 (25,8) | 6.466 (87,6) |
+| Node 24 · Fastify, 1 processo | 1.578 (64,7) | 1.472 (189,4) |
+| Spring Boot 4.1 · Java 21 | 11.403 (10,0) | 11.199 (32,2) |
+
+**Insert 100 record** — richieste/s, mediana dei 3 giri (latenza p99 in ms)
+
+| server | 50 connessioni | 200 connessioni |
+|---|---:|---:|
+| Dext main (socket IOCP) | 2.174 (65,9) | 2.331 (171,8) |
+| Dext main (HTTP.sys) | 2.123 (65,2) | 2.182 (224,5) |
+| Dext 1.0.1 (HTTP.sys) | 2.284 (70,4) | 2.295 (193,1) |
+| build di novembre con le correzioni (socket IOCP) | 2.186 (72,9) | 2.307 (178,6) |
+| build di novembre con le correzioni (HTTP.sys) | **2.336 (68,8)** | **2.348 (182,7)** |
+| Rust 1.99 · axum | 2.069 (68,0) | 2.176 (229,0) |
+| Go 1.27 · net/http | 1.974 (66,3) | 2.161 (256,0) |
+| .NET 10 · Kestrel | 2.108 (65,9) | 2.057 (229,3) |
+| Node 24 · Fastify, 6 processi | 1.860 (80,5) | 2.020 (230,4) |
+| Node 24 · Fastify, 1 processo | 779 (102,1) | 902 (304,6) |
+| Spring Boot 4.1 · Java 21 | 1.880 (170,3) | 1.861 (1004,1) |
+
+**CPU per richiesta, µs, 50 connessioni (server utente + kernel; PostgreSQL)**
+
+| server | Ping (senza database) | Select 1 record | Select 50 record | Insert 100 record |
+|---|---:|---:|---:|---:|
+| Dext main (socket IOCP) | 21 + 18 | 57 + 45; 76 | 120 + 51; 188 | 392 + 149; 1.164 |
+| Dext main (HTTP.sys) | 19 + 33 | 62 + 60; 77 | 120 + 75; 190 | 388 + 173; 1.202 |
+| Dext 1.0.1 (HTTP.sys) | 21 + 35 | 60 + 60; 80 | 120 + 73; 187 | 374 + 171; 1.120 |
+| build di novembre con le correzioni (socket IOCP) | 22 + 19 | 58 + 46; 77 | 124 + 51; 183 | 372 + 142; 1.128 |
+| build di novembre con le correzioni (HTTP.sys) | 20 + 33 | 60 + 58; 78 | 123 + 73; 184 | 372 + 160; 1.061 |
+| Rust 1.99 · axum | 18 + 17 | 53 + 47; 73 | 150 + 58; 184 | 425 + 148; 1.290 |
+| Go 1.27 · net/http | 35 + 20 | 69 + 56; 80 | 214 + 78; 186 | 711 + 307; 1.091 |
+| .NET 10 · Kestrel | 31 + 24 | 74 + 44; 165 | 131 + 48; 225 | 404 + 142; 1.386 |
+| Node 24 · Fastify, 6 processi | 152 + 24 | 324 + 64; 173 | 628 + 80; 28 | 950 + 155; 452 |
+| Node 24 · Fastify, 1 processo | 151 + 28 | 275 + 57; 394 | 575 + 69; 615 | 1.162 + 134; 2.059 |
+| Spring Boot 4.1 · Java 21 | 43 + 36 | 112 + 72; 89 | 224 + 79; 216 | 893 + 247; 1.549 |
+
+**Memoria, MB, il valore piu' alto fra tutte le prove (working set / memoria privata)**
+
+| server | working set | privata |
+|---|---:|---:|
+| Dext main (socket IOCP) | 72 | 167 |
+| Dext main (HTTP.sys) | 83 | 193 |
+| Dext 1.0.1 (HTTP.sys) | 211 | 345 |
+| build di novembre con le correzioni (socket IOCP) | 104 | 175 |
+| build di novembre con le correzioni (HTTP.sys) | 82 | 198 |
+| Rust 1.99 · axum | 15 | 10 |
+| Go 1.27 · net/http | 46 | 79 |
+| .NET 10 · Kestrel | 122 | 78 |
+| Node 24 · Fastify, 6 processi | 957 | 1.131 |
+| Node 24 · Fastify, 1 processo | 217 | 242 |
+| Spring Boot 4.1 · Java 21 | 757 | 827 |
+
+Errori (non 2xx o tempo scaduto), tutti i giri: Spring Boot 4.1 · Java 21 43
+
+## 5-6 novembre 2026: la prima tornata
+
+La tornata pubblicata il 6 novembre, prima che le modifiche entrassero: Dext 1.0.1 com'è stato pubblicato, e Dext
+1.0.1 con le modifiche che proponevamo (le righe "con le correzioni proposte").
+
+### In breve
 
 - **Select 1 record e Select 50 record** (una query, JSON in uscita): Dext col motore a socket fa più
   richieste al secondo di tutti, senza e con la sicurezza. Fra gli altri server il più vicino è Rust: 4-6% dietro senza
@@ -33,12 +290,12 @@ per quello.
 - **CPU per richiesta** (Select 1 record, senza sicurezza): Rust circa 84 µs, Dext coi socket 91, .NET 96,
   Go 102.
 
-## Risultati
+### Risultati
 
 Tutti i numeri: mediana dei tre giri, il valore migliore di ogni colonna in **grassetto**. CPU e memoria sono
 misurate sul processo del server (tutti i processi per Node a 6). I dati grezzi sono in [`data/`](data/).
 
-### Senza sicurezza
+#### Senza sicurezza
 
 
 **Ping (senza database)** — richieste/s, mediana dei 3 giri (latenza p99 in ms)
@@ -128,7 +385,7 @@ misurate sul processo del server (tutti i processi per Node a 6). I dati grezzi 
 Errori (non 2xx o tempo scaduto), tutti i giri: Spring Boot 4.1 · Java 21 19
 
 
-### Con la verifica di un JWT a ogni richiesta
+#### Con la verifica di un JWT a ogni richiesta
 
 
 **Ping (senza database)** — richieste/s, mediana dei 3 giri (latenza p99 in ms)
@@ -227,7 +484,7 @@ Errori (non 2xx o tempo scaduto), tutti i giri: Spring Boot 4.1 · Java 21 26
 - **Il Ping** manda 50 o 200 connessioni contro una risposta di pochi byte: a 100.000 richieste al secondo
   ogni andata e ritorno dura mezzo millisecondo, e nessun server usa tutta la sua CPU. La prova misura la
   latenza, ed è per questo la più sensibile al momento. Il generatore di carico ha due vCPU e probabilmente
-  non va molto oltre le 130.000 richieste al secondo. Rust a 200 connessioni resta a 41.300-49.300 in tutti i
+  non va molto oltre le 130.000 richieste al secondo. Rust a 200 connessioni resta a 38.000-46.000 in tutti i
   giri; non l'abbiamo indagato e lo riportiamo come misurato.
 - **Insert 100 record** è limitato da PostgreSQL (una conferma sincrona per lotto, circa 1,5 ms su questo
   disco). Risparmiare CPU nel server non alza questo numero.
@@ -251,9 +508,9 @@ Errori (non 2xx o tempo scaduto), tutti i giri: Spring Boot 4.1 · Java 21 26
   produzione DextBridge controlla anche che ogni endpoint sia dichiarato, il suo controllo d'accesso "chiuso di
   default": circa 3 µs in più per richiesta. Non è in questi numeri, perché gli altri non hanno niente di
   simile.)
-- **Errori**: solo Spring Boot ha avuto errori (risposte non 2xx o tempo scaduto): da 3 a 13 per giro su
-  circa 30.000 richieste, tutti su Insert 100 a 200 connessioni.
-- **Node con 6 processi, Insert 100 col JWT, 50 connessioni**: in due giri su tre ha fatto la metà dei lotti
+- **Errori**: solo Spring Boot ha avuto errori (risposte non 2xx o tempo scaduto): a novembre da 3 a 13 per
+  giro su circa 30.000 richieste, tutti su Insert 100 a 200 connessioni (per dicembre vedi sopra).
+- **Node con 6 processi, Insert 100 col JWT, 50 connessioni** (novembre): in due giri su tre ha fatto la metà dei lotti
   soliti (1.097 e 873 invece di ~2.000), e la CPU di PostgreSQL di quelle prove esce negativa, cioè durante la
   prova si sono chiuse delle connessioni al database. La causa probabile: node-postgres chiude una connessione
   del pool ferma da più di 10 s (il suo `idleTimeoutMillis` di default), e la pulizia della tabella prima di
@@ -301,7 +558,8 @@ Errori (non 2xx o tempo scaduto), tutti i giri: Spring Boot 4.1 · Java 21 26
 - **Ogni prova**: 5 s di riscaldamento a 50 connessioni, poi 15 s a **50** e 15 s a **200** connessioni.
 - **Tre giri**, in ordine alternato (avanti, indietro, avanti): nessun server gira sempre per primo o per
   ultimo. Una calibrazione della CPU della macchina (un lavoro fisso con 1, 4 e 8 processi) prima e dopo ogni
-  tornata mostra la stessa velocità per tutto il tempo (in [`data/`](data/)).
+  tornata (e in mezzo, a dicembre) mostra quanto si sposta la sua velocità (in [`data/`](data/)): a novembre è
+  rimasta la stessa, a dicembre si è spostata di circa il 7%.
 - **Ognuno al meglio, senza trucchi**: build di rilascio, le impostazioni di produzione che ogni piattaforma
   documenta, niente di regolato apposta per questa prova.
 
@@ -312,6 +570,8 @@ Errori (non 2xx o tempo scaduto), tutti i giri: Spring Boot 4.1 · Java 21 26
 | **Dext 1.0.1 (HTTP.sys)** | Dext 1.0.1 (tag `v1.0.1`), DextBridge, ZeosLib 8.0.1-beta, mimalloc 2.5.2, Delphi 12 (compilatore 36.0), Win64 release | HTTP.sys, 32 thread di lavoro, 8 ricezioni in attesa |
 | **Dext + correzioni proposte (HTTP.sys)** | lo stesso, Dext 1.0.1 più le modifiche elencate sotto | HTTP.sys, 32 thread di lavoro, 8 ricezioni in attesa |
 | **Dext + correzioni proposte (socket IOCP)** | lo stesso binario della riga precedente | il motore a socket IOCP di Dext, 32 thread di lavoro |
+| **Dext main (HTTP.sys)** (dicembre) | Dext main `c87ff1c6` (18 novembre 2026), DextBridge dell'11 dicembre, ZeosLib 8.0.1-beta, mimalloc 2.5.2, Delphi 12, Win64 release | HTTP.sys con `WithSkipIocpOnSuccess`, 32 thread di lavoro, 8 ricezioni in attesa |
+| **Dext main (socket IOCP)** (dicembre) | lo stesso binario della riga precedente | il motore a socket IOCP di Dext, 32 thread di lavoro |
 | **Rust 1.99 · axum** | rustc 1.99.1, axum 0.8.9, tokio 1.54.1, tokio-postgres 0.7.18, deadpool-postgres 0.14.2, serde_json 1.0.154 | un processo, runtime multi-thread, LTO, `prepare_cached` |
 | **Go 1.27 · net/http** | Go 1.27.0, pgx 5.11.0 (pgxpool) | un processo, `net/http` e `encoding/json` della libreria standard |
 | **.NET 10 · Kestrel** | .NET SDK 10.0.403, ASP.NET Core 10 (minimal API, slim builder), Npgsql 10.0.3 | un processo, Kestrel, GC del server, ReadyToRun, PGO a livelli |
@@ -326,8 +586,8 @@ node-postgres non le preparano. Si vede nella CPU di PostgreSQL per richiesta.
 
 ## Cosa abbiamo cambiato in Dext, e perché
 
-Ogni modifica è stata mandata a Dext come issue o pull request su dotpas/dext, aperte il 6 novembre 2026 e non
-ancora esaminate quando abbiamo scritto queste righe: [#278](https://github.com/dotpas/dext/issues/278), [#279](https://github.com/dotpas/dext/pull/279), [#280](https://github.com/dotpas/dext/pull/280), [#281](https://github.com/dotpas/dext/pull/281), [#282](https://github.com/dotpas/dext/pull/282).
+Ogni modifica è stata mandata a Dext come issue o pull request su dotpas/dext, aperte il 6 novembre 2026 ed
+entrate in Dext main l'8 e l'11 novembre 2026: [#278](https://github.com/dotpas/dext/issues/278), [#279](https://github.com/dotpas/dext/pull/279), [#280](https://github.com/dotpas/dext/pull/280), [#281](https://github.com/dotpas/dext/pull/281), [#282](https://github.com/dotpas/dext/pull/282).
 
 Sopra Dext 1.0.1, nelle righe "con le correzioni proposte":
 
@@ -369,8 +629,11 @@ connessioni.
 | `2026-11-05_no-auth.csv` | la tornata senza sicurezza (5 novembre) |
 | `2026-11-06_jwt.csv` | la tornata con la verifica del JWT a ogni richiesta (6 novembre) |
 | `2026-11-0{5,6}_calibration_{before,after}.csv` | la calibrazione della CPU della macchina prima e dopo ogni tornata (ms per un lavoro fisso con 1, 4 e 8 processi) |
+| `2026-12-11_no-auth.csv` | la tornata di dicembre senza sicurezza (11 dicembre) |
+| `2026-12-11_jwt.csv` | la tornata di dicembre con la verifica del JWT a ogni richiesta (11 dicembre) |
+| `2026-12-11_calibration_{before,middle,after}.csv` | la calibrazione della CPU prima, in mezzo e dopo la tornata di dicembre |
 
-Le colonne delle due tornate: `utc` (fine della prova), `server`, `round` (giro), `test` (prova),
+Le colonne delle tornate: `utc` (fine della prova), `server`, `round` (giro), `test` (prova),
 `connections`, `requests_per_s`, `latency_p50_ms`, `latency_p99_ms`, `responses_2xx`, `errors`,
 `cpu_server_s`, `cpu_postgres_s` (secondi di CPU nei 15 s), `working_set_mb`, `private_mb` (alla fine della
 prova), `startup_s` (fino a quando la porta accetta connessioni), `cpu_server_user_s`, `cpu_server_kernel_s`.
